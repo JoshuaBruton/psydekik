@@ -177,30 +177,64 @@ class SemanticRouter:
                 dtype=np.int64,
             )
 
+        
         outputs = self.session.run(
             None,
             feed,
         )
 
-        # This ONNX export incorporates transformer,
-        # pooling, and normalization.
-        #
-        # Prefer a 2-D output shaped:
-        # [batch, embedding_dimension].
+        # Support ONNX models that already produce
+        # complete sentence embeddings.
         for output in outputs:
             array = np.asarray(output)
 
             if (
                 array.ndim == 2
                 and array.shape[0] == len(texts)
+                and array.shape[1] == 384
             ):
                 return self._normalize(array)
 
+        # Support transformer ONNX models that produce
+        # individual token embeddings.
+        for output in outputs:
+            array = np.asarray(output)
+
+            if (
+                array.ndim == 3
+                and array.shape[:2] == attention_mask.shape
+                and array.shape[2] == 384
+            ):
+                # Exclude padding tokens from pooling.
+                mask = attention_mask[:, :, None].astype(
+                    np.float32
+                )
+
+                token_sum = np.sum(
+                    array * mask,
+                    axis=1,
+                )
+
+                token_count = np.maximum(
+                    mask.sum(axis=1),
+                    1e-9,
+                )
+
+                sentence_embeddings = (
+                    token_sum / token_count
+                )
+
+                return self._normalize(
+                    sentence_embeddings
+                )
+
         raise RuntimeError(
-            "Could not locate sentence embedding "
+            "Could not locate compatible embeddings "
             f"in ONNX outputs: "
             f"{[np.asarray(x).shape for x in outputs]}"
         )
+
+
 
     @staticmethod
     def _normalize(
